@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+mlruns/
+mlartifacts/
+model/
+.env
+.ipynb_checkpoints/
+.DS_Store

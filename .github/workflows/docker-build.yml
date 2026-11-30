@@ -1,0 +1,77 @@
+name: Build & publish model API image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch: # run manually after training a new model
+
+env:
+  IMAGE_NAME: ghcr.io/${{ github.repository }}
+  MODEL_NAME: digits-classifier
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Lowercase image name
+        run: echo "IMAGE_NAME=${IMAGE_NAME,,}" >> "$GITHUB_ENV"
+
+      # Builds the image; during the build the latest registered model is
+      # downloaded from Dagshub through MLflow (see Dockerfile).
+      - name: Build image (fetches latest model from Dagshub)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:latest
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          build-args: |
+            MLFLOW_TRACKING_URI=https://dagshub.com/${{ vars.DAGSHUB_REPO_OWNER }}/${{ vars.DAGSHUB_REPO_NAME }}.mlflow
+            MLFLOW_TRACKING_USERNAME=${{ vars.DAGSHUB_USERNAME }}
+            MODEL_NAME=${{ env.MODEL_NAME }}
+            MODEL_CACHE_BUST=${{ github.run_id }}
+          secrets: |
+            dagshub_token=${{ secrets.DAGSHUB_TOKEN }}
+
+      - name: Smoke test /predict
+        run: |
+          docker run -d --name api -p 8000:8000 "$IMAGE_NAME:latest"
+          # Wait until the API answers (a 1-feature row must be rejected with 422)
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8000/predict \
+              -H 'Content-Type: application/json' -d '{"instances":[[0]]}' || true)
+            [ "$code" = "422" ] && break; sleep 1
+          done
+          # A real "0" digit from sklearn's load_digits (sample 0)
+          BODY='{"instances":[[0,0,5,13,9,1,0,0,0,0,13,15,10,15,5,0,0,3,15,2,0,11,8,0,0,4,12,0,0,8,8,0,0,5,8,0,0,9,8,0,0,4,11,0,1,12,7,0,0,2,14,5,10,12,0,0,0,0,6,13,10,0,0,0]]}'
+          RESPONSE=$(curl -sf -X POST localhost:8000/predict -H 'Content-Type: application/json' -d "$BODY")
+          echo "$RESPONSE"
+          echo "$RESPONSE" | grep -q '"predictions":\[0\]'
+          docker rm -f api
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image
+        if: github.event_name != 'pull_request'
+        run: |
+          docker push "$IMAGE_NAME:latest"
+          docker push "$IMAGE_NAME:${{ github.sha }}"

@@ -1,0 +1,10 @@
+.git
+.github
+.venv
+venv
+mlruns
+mlartifacts
+model
+__pycache__
+*.ipynb
+.env
